@@ -5,7 +5,7 @@
  * On n'enregistre que ce que le joueur a fait. Parcelles, jardins, trottoirs,
  * passants et fenêtres allumées se recalculent des mêmes graines.
  */
-import { altitude, axeRiviere, TAILLE } from '../monde/relief.js';
+import { altitude, axeRiviere, LIEUX, TAILLE } from '../monde/relief.js';
 import { bruit } from '../monde/bruit.js';
 import { randomStream as suite } from '../moteur/core/groundSeed.js';
 
@@ -55,7 +55,7 @@ export function lireVille(texte) {
   const liste = (s, bon) => (Array.isArray(v[s]) ? v[s].filter((e) => e && typeof e === 'object' && bon(e)) : []);
   return {
     format: FORMAT, nom: String(v.nom ?? 'Ma ville').slice(0, 60), heure: String(v.heure ?? 'midi'), vue: v.vue,
-    carte: { graine: v.carte.graine, riviere: v.carte.riviere !== false },
+    carte: { graine: v.carte.graine, riviere: v.carte.riviere !== false, ...(v.carte.lieu in LIEUX && { lieu: v.carte.lieu }) },
     suivant: Math.max(1, Number(v.suivant) || 1, ...[...(v.routes ?? []), ...(v.batiments ?? [])].map((e) => (Number(e?.id) || 0) + 1)),
     routes: liste('routes', (e) => pts(e.pts)),
     batiments: liste('batiments', (e) => nombre(e.x, e.z, e.rot, e.l, e.p, e.niveaux)),

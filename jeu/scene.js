@@ -17,6 +17,9 @@ export const HEURES = {
 };
 const COULEURS = ['soleil', 'ciel', 'sol', 'fond'], NOMBRES = ['force', 'azimut', 'hauteur', 'ambiance', 'nuit'];
 
+/** Au plus loin, la carte d'ombre couvre le plateau entier, coins compris. */
+const RAYON_OMBRE = TAILLE * 0.74;
+
 export class Scene {
   constructor({ THREE, toile }) {
     this.THREE = THREE;
@@ -111,17 +114,17 @@ export class Scene {
 
   /** Cadre l'ombre sur ce que l'on regarde, sur une grille large pour ne pas la refaire à chaque pas. */
   _cadrer(vue) {
-    const rayon = Math.min(310, Math.max(60, 60 * 1.35 ** Math.ceil(Math.log((vue.distance * 0.75) / 60) / Math.log(1.35))));
+    const rayon = Math.min(RAYON_OMBRE, Math.max(60, 60 * 1.35 ** Math.ceil(Math.log((vue.distance * 0.75) / 60) / Math.log(1.35))));
     const pas = rayon * 0.25;
-    const x = rayon >= 300 ? 0 : Math.round(vue.x / pas) * pas, z = rayon >= 300 ? 0 : Math.round(vue.z / pas) * pas;
+    const x = rayon === RAYON_OMBRE ? 0 : Math.round(vue.x / pas) * pas, z = rayon === RAYON_OMBRE ? 0 : Math.round(vue.z / pas) * pas;
     const cle = `${rayon}|${x}|${z}`;
     if (cle === this._cadre) return;
     this._cadre = cle;
     const s = this.soleil, c = s.shadow.camera;
-    c.left = c.bottom = -rayon; c.right = c.top = rayon; c.near = 10; c.far = 900;
+    c.left = c.bottom = -rayon; c.right = c.top = rayon; c.near = 10; c.far = 1100;
     c.updateProjectionMatrix();
     s.target.position.set(x, 0, z);
-    s.position.copy(this.direction).multiplyScalar(450).add(s.target.position);
+    s.position.copy(this.direction).multiplyScalar(550).add(s.target.position);
     s.target.updateMatrixWorld();
     s.shadow.bias = -0.00012 * (rayon / 60);
     this.rendu.shadowMap.needsUpdate = true;

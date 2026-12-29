@@ -9,7 +9,7 @@
 import { TAILLE } from '../monde/relief.js';
 
 const CHAMP = 30;
-export const ZOOM = { min: 26, max: 620 };
+export const ZOOM = { min: 26, max: TAILLE * 1.48 };
 /** Un doigt immobile n'est confié à l'outil qu'après ce délai : le second doigt arrive toujours un peu après. */
 const ATTENTE_MS = 110;
 const SEUIL_PX = 7;

@@ -176,9 +176,12 @@ export class Interface {
       el('div', { class: 'rangee' },
         large('Nouvelle vallée', () => { fermer(); jeu.nouvelle({ nom: 'Nouvelle ville' }); }, 'plein'),
         large('Nouvelle plaine', () => { fermer(); jeu.nouvelle({ nom: 'Nouvelle ville', riviere: false }); }, 'plein')),
+      large('Montreuil-Bellay, ébauche', () => { fermer(); jeu.sauver(); jeu.charger(jeu.montreuilBellay({ complet: false }), jeu.coffre.nouvelId()); jeu.sauver(); }, 'plein'),
+      large('Montreuil-Bellay, complet', () => { fermer(); jeu.sauver(); jeu.charger(jeu.montreuilBellay({ complet: true }), jeu.coffre.nouvelId()); jeu.sauver(); }),
       large("Visiter le bourg d'exemple", () => { fermer(); jeu.sauver(); jeu.charger(exemple(jeu.monde), jeu.coffre.nouvelId()); jeu.sauver(); }),
       ...(autres.length ? [el('h2', {}, 'Mes autres villes'), el('ul', {}, ...autres)] : []),
-      el('div', { class: 'rangee' }, large('Exporter', () => this._exporter()), large('Importer', () => fichier.click()), fichier));
+      el('div', { class: 'rangee' }, large('Exporter', () => this._exporter()), large('Importer', () => fichier.click()), fichier),
+      el('small', {}, 'Montreuil-Bellay : © les contributeurs d’OpenStreetMap (ODbL), relief © Mapterhorn.'));
     document.body.append(boite);
     boite.showModal();
     nom.blur();

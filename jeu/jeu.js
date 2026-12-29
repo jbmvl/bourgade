@@ -8,6 +8,8 @@ import { Monde } from './monde.js';
 import { Reperes } from './reperes.js';
 import { Batir, Decorer, Gommer, Main, Peindre, Planter, Tracer, coinsDe } from './outils.js';
 import { Coffre, Histoire, lireVille, villeVierge } from './ville.js';
+import { ebauche } from './ebauche.js';
+import { VILLE as MONTREUIL_BELLAY } from '../lieux/montreuil-bellay.ville.js';
 import { emprise, estLibre, implanter } from '../bati/implantation.js';
 import { OBJETS } from '../decor/modeles.js';
 import { degagerBatiment, placeLibre, rangerObjet } from './regles.js';
@@ -46,12 +48,15 @@ export class Jeu {
 
   // --- Villes -----------------------------------------------------------------
 
-  /** Reprend la dernière ville, ou commence une vallée vierge. */
+  /** Reprend la dernière ville, ou commence sur l'ébauche de Montreuil-Bellay. */
   demarrer() {
     let v = null, id = this.coffre.courante();
     try { v = id ? this.coffre.ouvrir(id) : null; } catch { v = null; }
-    if (v) this.charger(v, id); else this.charger(villeVierge(), this.coffre.nouvelId());
+    if (v) this.charger(v, id); else this.charger(this.montreuilBellay({ complet: false }), this.coffre.nouvelId());
   }
+
+  /** Une copie neuve du bourg relevé : le joueur modifie la sienne. */
+  montreuilBellay({ complet }) { return lireVille(JSON.stringify(complet ? MONTREUIL_BELLAY : ebauche(MONTREUIL_BELLAY))); }
 
   charger(ville, id) {
     this.choisir(null);

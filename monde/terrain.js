@@ -23,6 +23,8 @@ const N = TAILLE / PAS + 1;
 const DEMI = TAILLE / 2;
 /** Cote du dessous du socle. */
 export const FOND = -11;
+/** Au-dessus de tout sol : c'est de là que part la visée. */
+const HAUT = 45;
 /** Raccord d'une assise au terrain, en mètres. */
 const RACCORD_ASSISE = 5;
 /** Autour d'un bâtiment, le sol est entretenu : facettes nulles, puis pleines (mètres). */
@@ -66,7 +68,7 @@ export class Terrain {
     const geo = (this.geometrie = new THREE.BufferGeometry());
     const positions = new Float32Array(N * N * 3);
     const uvs = new Float32Array(N * N * 2);
-    const indices = new Uint16Array((N - 1) * (N - 1) * 6);
+    const indices = new Uint32Array((N - 1) * (N - 1) * 6);
     for (let j = 0, k = 0; j < N; j++) {
       for (let i = 0; i < N; i++, k++) {
         positions[k * 3] = i * PAS - DEMI;
@@ -112,7 +114,7 @@ export class Terrain {
     }
     this.assises = [];
     this.amenages = [];
-    this._index = this._aires = null;
+    this._index = this._aires = this._tranchees = null;
     this.eau.visible = carte.riviere !== false;
     this.modeler();
   }
@@ -126,6 +128,7 @@ export class Terrain {
   setRoadCut(index, aires) {
     this._index = index;
     this._aires = aires;
+    this._tranchees = null;
     this.modeler();
   }
 
@@ -151,7 +154,7 @@ export class Terrain {
   /** Premier point du sol sur un rayon, ou `null`. */
   viser(origine, direction) {
     const { x: dx, y: dy, z: dz } = direction;
-    let t = Math.max(0, dy < -1e-4 ? (30 - origine.y) / dy : 0), avant = t;
+    let t = Math.max(0, dy < -1e-4 ? (HAUT - origine.y) / dy : 0), avant = t;
     for (let n = 0; n < 900; n++) {
       const x = origine.x + dx * t, y = origine.y + dy * t, z = origine.z + dz * t;
       if (this.dedans(x, z) && y <= Math.max(0, this.surfaceElevationAtLocal(x, z))) {
@@ -205,6 +208,7 @@ export class Terrain {
   _poserAssises() {
     if (!this.assises.length) return;
     const poids = new Float32Array(N * N), somme = new Float32Array(N * N), plein = new Float32Array(N * N);
+    const [pres, loin] = ENTRETENU;
     for (const a of this.assises) {
       const c = Math.cos(a.rot), s = Math.sin(a.rot);
       const hw = a.w / 2 + 1, hd = a.d / 2 + 1;
@@ -215,8 +219,10 @@ export class Terrain {
         for (let i = i0; i <= i1; i++) {
           const dx = i * PAS - DEMI - a.x, dz = j * PAS - DEMI - a.z;
           const ex = Math.max(0, Math.abs(dx * c - dz * s) - hw), ez = Math.max(0, Math.abs(dx * s + dz * c) - hd);
-          const k = j * N + i, ecart = Math.hypot(ex, ez), p = 1 - marche(0, RACCORD_ASSISE, ecart);
-          this.facettes[k] = Math.min(this.facettes[k], marche(...ENTRETENU, ecart));
+          const k = j * N + i, ecart = Math.sqrt(ex * ex + ez * ez);
+          if (ecart >= loin) continue;
+          const p = 1 - marche(0, RACCORD_ASSISE, ecart);
+          this.facettes[k] = Math.min(this.facettes[k], marche(pres, loin, ecart));
           if (p <= 0) continue;
           const p4 = p * p * p * p;
           poids[k] += p4; somme[k] += p4 * a.y; plein[k] = Math.max(plein[k], p);
@@ -233,8 +239,18 @@ export class Terrain {
    * sommet, la plus basse gagne : sinon la corde du terrain passerait dessus.
    */
   _terrasser() {
-    const index = this._index;
-    if (!index) return;
+    if (!this._index) return;
+    // Le relevé ne dépend que des rues : poser une maison ne le refait pas.
+    const { k: sommets, cote, p } = (this._tranchees ??= this._releverTranchees());
+    for (let n = 0; n < sommets.length; n++) {
+      const k = sommets[n];
+      this.sol[k] += (cote[n] - this.sol[k]) * p[n];
+      this.facettes[k] = Math.min(this.facettes[k], 1 - p[n]);
+    }
+  }
+
+  _releverTranchees() {
+    const index = this._index, sommets = [], cotes = [], poids = [];
     const fond = this.cutBenchM, portee = fond + ROAD_CUT_BLEND_M;
     for (let j = 0, k = 0; j < N; j++) {
       const z = j * PAS - DEMI;
@@ -258,10 +274,10 @@ export class Terrain {
         }
         if (cote == null) continue;
         const p = 1 - marche(fond, portee, bord);
-        this.sol[k] += (cote - this.sol[k]) * p;
-        this.facettes[k] = Math.min(this.facettes[k], 1 - p);
+        sommets.push(k); cotes.push(cote); poids.push(p);
       }
     }
+    return { k: Uint32Array.from(sommets), cote: Float64Array.from(cotes), p: Float64Array.from(poids) };
   }
 
   _aplanirSols() {

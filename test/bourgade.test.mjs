@@ -277,3 +277,41 @@ test('chaque culture du moteur a son sol ; le dernier peint et les maisons la ch
   const bande = contourDe({ plein: false, r: 4, pts: [[0, 0], [30, 0]] });
   assert.deepEqual(bande.map((p) => Math.abs(p.z)), [4, 4, 4, 4]);
 });
+
+test('le centre de Montreuil-Bellay est une ville jouable, au sec et hors des chaussées', async () => {
+  const { VILLE } = await import('../lieux/montreuil-bellay.ville.js');
+  const ville = lireVille(JSON.stringify(VILLE));
+  assert.equal(ville.carte.lieu, 'montreuil-bellay');
+  for (const s of ['routes', 'batiments', 'arbres', 'sols']) assert.equal(ville[s].length, VILLE[s].length);
+  assert.ok(altitude(-280, -210, ville.carte) < -1 && altitude(0, -68, ville.carte) > 15, 'rivière au nord-ouest, château sur son coteau');
+  const lieu = lieuDe(ville.routes, ville.carte);
+  for (const b of ville.batiments) {
+    assert.ok(CATALOGUE[b.type], b.type);
+    assert.ok(!lieu.surChaussee(b.x, b.z, 0) && !lieu.eauEn(b.x, b.z, 0), `bâtiment ${b.id}`);
+  }
+  for (const type of ['chateau', 'eglise', 'mairie', 'ecole']) assert.ok(ville.batiments.some((b) => b.type === type), type);
+});
+
+test('le relief relevé reste continu', () => {
+  const carte = { graine: 3, lieu: 'montreuil-bellay' };
+  let marche = 0;
+  for (let x = -298; x < 298; x += 2) for (let z = -298; z < 298; z += 2) marche = Math.max(marche, Math.abs(altitude(x + 2, z, carte) - altitude(x, z, carte)));
+  assert.ok(marche < 3.5, `marche de ${marche.toFixed(1)} m`);
+});
+
+test("l'ébauche de Montreuil-Bellay : la traversée, la boucle du château, des maisons groupées", async () => {
+  const { VILLE } = await import('../lieux/montreuil-bellay.ville.js');
+  const { ebauche } = await import('../jeu/ebauche.js');
+  const ville = lireVille(JSON.stringify(ebauche(VILLE)));
+  const [route, chateau, retour] = ville.routes.map((r) => r.pts);
+  assert.equal(ville.routes.length, 3);
+  assert.ok(route[0][1] > 290 && route.at(-1)[1] < -290, 'du bord sud au bord nord');
+  const sur = (p, pts) => pts.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.5);
+  assert.ok(sur(chateau[0], route), 'la rue du Château part de la route');
+  assert.ok(sur(chateau.at(-1), retour), 'la place rejoint la rue du retour');
+  assert.ok(sur(retour[0], route) || sur(retour.at(-1), route), 'le retour finit sur la route');
+  const n = (t) => ville.batiments.filter((b) => b.type === t).length;
+  assert.equal(n('chateau'), 2);
+  assert.equal(n('eglise'), 2);
+  assert.ok(ville.batiments.length >= 35 && ville.batiments.length <= 50, `${ville.batiments.length} bâtiments`);
+});

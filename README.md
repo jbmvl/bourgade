@@ -20,6 +20,7 @@ La branche `main` est publiée telle quelle par GitHub Pages.
 | `monde/` | terrain, sol peint, tracé des rues, pont vers la voirie du moteur |
 | `bati/` | catalogue des bâtiments, implantation sur la rue, jardins |
 | `decor/` | arbres, mobilier, cultures, haies et murets, passants et voitures |
+| `lieux/` | bourgs réels, produits par `scripts/lieu/` : ne pas modifier à la main |
 | `moteur/` | fichiers repris de WorldPaint, jamais modifiés ici |
 | `jeu/` | données et sauvegarde de la ville, outils, caméra, lumière, interface |
 
@@ -61,7 +62,18 @@ leur lumière, passants, couleurs du thème, tirages déterministes.
   d'eau, qui vit dans le shader de terrain.
 - Les rues du joueur sont servies au moteur comme une fausse tuile
   OpenStreetMap (`voirie.js`) : toutes ses règles de carrefour s'appliquent.
+- Le jeu s'ouvre sur une ébauche de Montreuil-Bellay (`jeu/ebauche.js`), tirée
+  du bourg complet, lui aussi au menu. `scripts/lieu/ville.mjs`
+  traduit un relevé OpenStreetMap en pièces du jeu : ce sont des bâtiments et
+  des rues ordinaires, tous modifiables. `carte.lieu` désigne le relief relevé ;
+  sans lui, le relief est tiré de `carte.graine`.
 - Une ville enregistrée ne contient que ce que le joueur a posé. Jardins,
   parcelles et détails sont recalculés d'une graine.
 - Un bâtiment est un maillage ; arbres et mobilier sont en instances ; jardins
   et haies tiennent en deux maillages pour toute la ville.
+
+## Données
+
+Montreuil-Bellay : rues, bâtiments, arbres et rives © les contributeurs
+d'[OpenStreetMap](https://www.openstreetmap.org/copyright) (licence ODbL) ;
+altitudes © [Mapterhorn](https://mapterhorn.com/attribution).
