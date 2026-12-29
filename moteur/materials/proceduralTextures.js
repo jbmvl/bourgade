@@ -1,0 +1,692 @@
+/*
+ * proceduralTextures — les textures qu'on ne télécharge pas : la variation du
+ * sol à grande échelle, les rides de l'eau, la section de route et le bord
+ * rongé d'un chemin.
+ *
+ * Bruit déterministe et cyclique : même graine, même image, bords raccordés.
+ *
+ * ## Les surfaces sont lisses, et c'est une décision
+ *
+ * Aucune texture de ce fichier ne porte de **matière** : ni motif dessiné, ni
+ * grain. Une surface est une couleur, et rien de plus. On y est venu par
+ * étapes, en retirant à chaque fois quelque chose qui prétendait faire lire
+ * un matériau et n'y arrivait pas :
+ *
+ * - les **motifs dessinés** (brins, cailloux, feuilles) : un objet peint dans
+ *   une texture de quelques mètres passe sous le pixel d'écran à trente
+ *   mètres, et il ne reste alors que le pavage de sa période. Son ombre,
+ *   peinte, ne suivait pas le soleil ;
+ * - une couche de **bruit « de détail »** qui constellait le sol de taches de
+ *   1 à 2 m ;
+ * - le **grain** lui-même, sur le sol comme sur la chaussée, sous toutes ses
+ *   formes successives — période fixe, période calée sur l'écran, spectre
+ *   nuageux puis spectre fin.
+ *
+ * Ce qui doit se voir est un **objet de la scène** — un arbre, une falaise,
+ * une bordure de trottoir —, jamais un dessin dans une texture. Ne pas
+ * réintroduire de grain ici : la question a été tranchée à l'œil, plusieurs
+ * fois, et toujours dans le même sens.
+ *
+ * Reste `createRoadEdgeCanvas`, qui n'est **pas** une matière : c'est un
+ * outil de découpe, jamais vu comme tel, qui ronge le bord d'un chemin de
+ * terre.
+ */
+
+import { treePrototype, paintTreePrototype } from '../models/treeKit.js';
+import { defaultTheme } from '../themes/default.js';
+import { randomStream } from '../core/groundSeed.js';
+
+const smoothstep = (t) => t * t * (3 - 2 * t);
+
+/**
+ * Bruit de valeur cyclique sur une grille `lattice × lattice`, échantillonné
+ * en `size × size`. Le repli des indices sur la grille garantit que le bord
+ * droit prolonge le bord gauche : la texture se répète sans couture.
+ *
+ * @returns {Float32Array} valeurs dans [0, 1], longueur size².
+ */
+export function tileableValueNoise(size, lattice, seed) {
+  return addValueNoise(new Float32Array(size * size), allColumns(size), size, lattice, seed, 1);
+}
+
+const allColumns = (size) => Int32Array.from({ length: size }, (_, x) => x);
+
+/** Ajoute une octave à `out`, qui ne porte que les colonnes du champ citées dans `columns`. */
+function addValueNoise(out, columns, size, lattice, seed, amplitude) {
+  const width = columns.length;
+  const random = randomStream(seed);
+  const grid = new Float32Array(lattice * lattice);
+  for (let i = 0; i < grid.length; i++) grid[i] = random();
+
+  const step = lattice / size;
+  const left = new Int32Array(width);
+  const right = new Int32Array(width);
+  const across = new Float64Array(width);
+  for (let i = 0; i < width; i++) {
+    const gx = columns[i] * step;
+    const x0 = Math.floor(gx);
+    across[i] = smoothstep(gx - x0);
+    left[i] = x0 % lattice;
+    right[i] = (x0 + 1) % lattice;
+  }
+
+  for (let y = 0; y < size; y++) {
+    const gy = y * step;
+    const y0 = Math.floor(gy);
+    const fy = smoothstep(gy - y0);
+    const upper = (y0 % lattice) * lattice;
+    const lower = ((y0 + 1) % lattice) * lattice;
+    const row = y * width;
+
+    for (let i = 0; i < width; i++) {
+      const a = grid[upper + left[i]];
+      const c = grid[lower + left[i]];
+      const fx = across[i];
+      const top = a + (grid[upper + right[i]] - a) * fx;
+      const bottom = c + (grid[lower + right[i]] - c) * fx;
+      // `fround` : l'octave garde la précision d'une nappe rangée en Float32.
+      out[row + i] += Math.fround(top + (bottom - top) * fy) * amplitude;
+    }
+  }
+  return out;
+}
+
+/**
+ * Somme d'octaves de bruit cyclique, normalisée dans [0, 1].
+ * @param {number} size      Côté de la texture.
+ * @param {number[]} lattices Tailles de grille (doivent diviser `size`).
+ * @param {number} seed
+ * @param {Int32Array} [columns] Colonnes calculées, toutes par défaut.
+ */
+export function fractalNoise(size, lattices, seed, columns = allColumns(size)) {
+  const out = new Float32Array(size * columns.length);
+  let amplitude = 1;
+  let total = 0;
+
+  lattices.forEach((lattice, index) => {
+    addValueNoise(out, columns, size, lattice, seed + index * 7919, amplitude);
+    total += amplitude;
+    amplitude *= 0.5;
+  });
+
+  for (let i = 0; i < out.length; i++) out[i] /= total;
+  return out;
+}
+
+function createCanvas(width, height) {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
+  return Object.assign(document.createElement('canvas'), { width, height });
+}
+
+/**
+ * Étire un champ sur tout l'intervalle [0, 1].
+ *
+ * Une somme d'octaves est une moyenne : trois octaves n'occupent qu'un quart
+ * de l'intervalle. Sans étirement, l'amplitude d'une nappe ne voudrait plus
+ * dire ce que son réglage annonce.
+ *
+ * @param {Float32Array} field Modifié sur place, et rendu.
+ */
+export function stretchToUnit(field) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const v of field) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const span = max - min;
+  // Un champ constant reste constant : l'étirer serait une division par zéro.
+  if (!(span > 1e-6)) return field;
+  for (let i = 0; i < field.length; i++) field[i] = (field[i] - min) / span;
+  return field;
+}
+
+/**
+ * Nappe très basse fréquence, cyclable, sur toute l'amplitude.
+ *
+ * Deux emplois dans le shader de terrain, et tous deux la veulent lente :
+ * faire dériver la couleur du sol le long d'une parcelle, et choisir la région
+ * des deux relevés qui cassent la répétition de texture. Avec des octaves
+ * fines, la couleur crépiterait au mètre et les deux relevés se mélangeraient
+ * partout — le flou qu'on voulait éviter.
+ */
+/**
+ * Le champ brut derrière `createMacroCanvas`, avant sa mise en image — même
+ * taille, même graine par défaut. C'est ce que relit `poolShareAt`
+ * (`groundClassMap.js`) pour savoir, côté CPU, où tombent les mêmes flaques
+ * que le shader découpe : la texture est faite pour l'écran (huit bits par
+ * canal, filtrée, mipmappée), le champ pour un calcul exact.
+ */
+export function macroNoiseField(size = 128, seed = 40213) {
+  return { size, data: stretchToUnit(fractalNoise(size, [1, 2, 4], seed)) };
+}
+
+/** @param {{size:number,data:Float32Array}} [field] `macroNoiseField`, s'il est déjà calculé. */
+export function createMacroCanvas({ size, data: noise } = macroNoiseField()) {
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(size, size);
+
+  for (let i = 0; i < noise.length; i++) {
+    const value = Math.round(255 * noise[i]);
+    image.data[i * 4] = value;
+    image.data[i * 4 + 1] = value;
+    image.data[i * 4 + 2] = value;
+    image.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+/**
+ * Carte de normales de rides, cyclable, dérivée d’un bruit fractal.
+ * Rouge et vert portent les deux pentes tangentes ; bleu porte la normale
+ * sortante. Le shader emploie les deux pentes pour déformer le reflet.
+ */
+export function createWaterNormalCanvas(size = 256, seed = 33107) {
+  const height = fractalNoise(size, [8, 16, 32, 64], seed);
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(size, size);
+
+  // Amplitude modeste : des rides trop marquées donnent une tôle ondulée.
+  const strength = 2.6;
+  const { data } = image;
+
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    const above = ((y + size - 1) % size) * size;
+    const below = ((y + 1) % size) * size;
+    for (let x = 0; x < size; x++) {
+      const dx = (height[row + (x + 1) % size] - height[row + (x + size - 1) % size]) * strength;
+      const dy = (height[below + x] - height[above + x]) * strength;
+      const length = Math.sqrt(dx * dx + dy * dy + 1);
+      const i = (row + x) * 4;
+      data[i] = Math.round(((-dx / length) * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round(((-dy / length) * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round((1 / length) * 0.5 * 255 + 127.5);
+      data[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+/**
+ * Atlas carré des projections de prototypes, une case par variante du thème.
+ * Le sous-bois et les arbres isolés emploient la même géométrie source.
+ */
+export const TREE_ATLAS_COLS = 7;
+export const TREE_ATLAS_ROWS = 7;
+
+/** Décalages UV des cases, dans l'ordre des variantes. */
+export const TREE_ATLAS_OFFSETS = (() => {
+  const out = [];
+  for (let index = 0; index < TREE_ATLAS_COLS * TREE_ATLAS_ROWS; index++) {
+    const col = index % TREE_ATLAS_COLS;
+    const row = Math.floor(index / TREE_ATLAS_COLS);
+    // L'origine des UV est en bas.
+    out.push([col / TREE_ATLAS_COLS, (TREE_ATLAS_ROWS - 1 - row) / TREE_ATLAS_ROWS]);
+  }
+  return out;
+})();
+
+/**
+ * Atlas des silhouettes, fond transparent, une case par variante du thème.
+ *
+ * La case fait 160 px et non 128 : c'est ce qu'il faut pour qu'une houppe
+ * découpée garde ses trous après le filtrage, et l'atlas entier tient dans une
+ * texture de 1120².
+ */
+export function createTreeAtlasCanvas(cell = 160, seed = 8821, variants = defaultTheme.trees.variants, volume = defaultTheme.trees.volume) {
+  const width = cell * TREE_ATLAS_COLS;
+  const height = cell * TREE_ATLAS_ROWS;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+
+  variants.forEach((variant, index) => {
+    const col = index % TREE_ATLAS_COLS;
+    const row = Math.floor(index / TREE_ATLAS_COLS);
+    ctx.save();
+    ctx.translate(col * cell, row * cell);
+
+    paintTreePrototype(ctx, cell, treePrototype(variant, index, volume));
+    ctx.restore();
+  });
+
+  return canvas;
+}
+
+/** Couleur CSS depuis trois canaux flottants. */
+function rgb(r, g, b) {
+  return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
+}
+
+/**
+ * Décalages UV d'un atlas carré, dans l'ordre de dessin des cases (0 en haut
+ * à gauche, puis vers la droite, puis vers le bas). Dérivé plutôt qu'écrit à
+ * la main, pour rester d'accord avec un atlas qui change de taille.
+ */
+export function atlasOffsets(cols, rows) {
+  const out = [];
+  for (let i = 0; i < cols * rows; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    out.push([col / cols, 1 - (row + 1) / rows]);
+  }
+  return out;
+}
+
+/**
+ * Répète un peintre de silhouette pour en faire une masse (au loin, une
+ * touffe représente plusieurs mètres carrés). Rejoue le même peintre
+ * plusieurs fois côte à côte plutôt qu'un second jeu à garder d'accord avec
+ * le premier ; les sous-touffes se recouvrent largement pour un contour plein.
+ */
+function drawMass(ctx, size, random, paint, passes = 5, aspect = 1) {
+  // La case est carrée, le panneau ne l'est pas : à `aspect` = 3, il sera trois
+  // fois plus large que haut, et tout ce qui est peint ici s'y étalera d'autant.
+  // On compense en peignant `aspect` fois plus de sous-touffes, chacune
+  // resserrée d'autant : la plante retrouve ses proportions une fois étirée.
+  const columns = Math.max(1, Math.round(passes * aspect));
+  for (let i = 0; i < columns; i++) {
+    const spreadX = (0.52 + random() * 0.42) / aspect;
+    const spreadY = 0.72 + random() * 0.34;
+    // Les sous-touffes sont réparties sur la largeur, avec un flottement : un
+    // pas régulier se lirait comme une clôture.
+    const center = ((i + 0.5) / columns) * size + (random() - 0.5) * (size * 0.14) / aspect;
+    ctx.save();
+    // La base reste posée sur y = size après l'échelle, sinon la masse flotte.
+    ctx.translate(center - (size * spreadX) / 2, size * (1 - spreadY));
+    ctx.scale(spreadX, spreadY);
+    paint(ctx, size, random);
+    ctx.restore();
+  }
+}
+
+/**
+ * Atlas des cultures : blé, maïs, tournesol, lavande, colza. Des
+ * touffes en panneaux croisés (même matériau et même vent que le feuillage), à
+ * l'échelle de la plante — `cropLayer` applique la hauteur, ici on ne dessine
+ * que la silhouette.
+ */
+export const CROP_ATLAS_COLS = 4;
+export const CROP_ATLAS_ROWS = 4;
+
+/**
+ * Les cultures dessinées, puis leurs masses agrégées (`drawMass`,
+ * `cropLayer`), pour rester identifiables à cent mètres. Dix cases dans
+ * une grille 4×4 ; le décalage d'atlas se lit par `CROP_VARIANTS.indexOf`.
+ *
+ * Sans la lavande et le colza, une plaine de Beauce et un plateau de Sault
+ * portent exactement les mêmes champs, et l'assolement du pays ne se voit
+ * pas.
+ */
+export const CROP_VARIANTS = [
+  'wheat',
+  'maize',
+  'sunflower',
+  'lavender',
+  'rapeseed',
+  'wheatMass',
+  'maizeMass',
+  'sunflowerMass',
+  'lavenderMass',
+  'rapeseedMass',
+];
+
+export const CROP_ATLAS_OFFSETS = atlasOffsets(CROP_ATLAS_COLS, CROP_ATLAS_ROWS);
+
+/** Blé : des tiges droites serrées, chacune coiffée de son épi. */
+function drawWheat(ctx, size, random) {
+  for (let i = 0; i < 26; i++) {
+    const baseX = size * (0.08 + random() * 0.84);
+    const height = size * (0.68 + random() * 0.28);
+    const lean = size * (random() - 0.5) * 0.16;
+    const tipX = baseX + lean;
+    const tipY = size - height;
+
+    ctx.strokeStyle = `rgb(${190 + random() * 30 | 0}, ${168 + random() * 26 | 0}, ${96 + random() * 24 | 0})`;
+    ctx.lineWidth = Math.max(1, size * 0.011);
+    ctx.beginPath();
+    ctx.moveTo(baseX, size);
+    ctx.quadraticCurveTo(baseX + lean * 0.4, size - height * 0.6, tipX, tipY);
+    ctx.stroke();
+
+    // Épi : un fuseau plus clair, c'est lui qui donne la couleur du champ.
+    ctx.fillStyle = `rgb(${218 + random() * 24 | 0}, ${196 + random() * 22 | 0}, ${118 + random() * 26 | 0})`;
+    ctx.beginPath();
+    ctx.ellipse(tipX, tipY + size * 0.055, size * 0.022, size * 0.075, lean * 0.02, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** Maïs : quelques tiges épaisses et de longues feuilles retombantes. */
+function drawMaize(ctx, size, random) {
+  for (let i = 0; i < 4; i++) {
+    const baseX = size * (0.2 + i * 0.2 + random() * 0.08);
+    const height = size * (0.82 + random() * 0.16);
+
+    ctx.strokeStyle = 'rgb(96, 122, 52)';
+    ctx.lineWidth = size * 0.028;
+    ctx.beginPath();
+    ctx.moveTo(baseX, size);
+    ctx.lineTo(baseX + (random() - 0.5) * size * 0.05, size - height);
+    ctx.stroke();
+
+    for (let f = 0; f < 5; f++) {
+      const y = size - height * (0.25 + f * 0.16);
+      const dir = f % 2 === 0 ? 1 : -1;
+      const span = size * (0.12 + random() * 0.1) * dir;
+      ctx.strokeStyle = `rgb(${104 + random() * 34 | 0}, ${140 + random() * 34 | 0}, ${58 + random() * 22 | 0})`;
+      ctx.lineWidth = size * 0.02;
+      ctx.beginPath();
+      ctx.moveTo(baseX, y);
+      ctx.quadraticCurveTo(baseX + span, y - size * 0.05, baseX + span * 1.5, y + size * 0.05);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Tournesol : la tige, deux feuilles, et le capitule qui fait tout. */
+function drawSunflower(ctx, size, random) {
+  for (let i = 0; i < 3; i++) {
+    const baseX = size * (0.24 + i * 0.26 + random() * 0.06);
+    const height = size * (0.72 + random() * 0.22);
+    const headY = size - height;
+
+    ctx.strokeStyle = 'rgb(84, 112, 50)';
+    ctx.lineWidth = size * 0.026;
+    ctx.beginPath();
+    ctx.moveTo(baseX, size);
+    ctx.lineTo(baseX, headY + size * 0.08);
+    ctx.stroke();
+
+    for (const dir of [-1, 1]) {
+      ctx.fillStyle = 'rgb(92, 126, 54)';
+      ctx.beginPath();
+      ctx.ellipse(baseX + dir * size * 0.07, size * (0.62 + random() * 0.14), size * 0.075, size * 0.04, dir * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const r = size * 0.085;
+    ctx.fillStyle = '#e6bb3c';
+    for (let p = 0; p < 10; p++) {
+      const angle = (p / 10) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.ellipse(baseX + Math.cos(angle) * r * 0.8, headY + size * 0.08 + Math.sin(angle) * r * 0.8, r * 0.5, r * 0.3, angle, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#6b4a26';
+    ctx.beginPath();
+    ctx.arc(baseX, headY + size * 0.08, r * 0.62, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Lavande : des touffes en dôme, gris-vert, d'où partent des hampes fines. La
+ * couleur du champ tient tout entière aux épis — la touffe seule est un buis.
+ */
+function drawLavender(ctx, size, random) {
+  for (let i = 0; i < 5; i++) {
+    const baseX = size * (0.12 + i * 0.19 + random() * 0.05);
+    const bush = size * (0.09 + random() * 0.05);
+
+    ctx.fillStyle = `rgb(${100 + random() * 22 | 0}, ${116 + random() * 20 | 0}, ${88 + random() * 18 | 0})`;
+    ctx.beginPath();
+    ctx.ellipse(baseX, size * 0.88, bush, size * 0.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let s = 0; s < 7; s++) {
+      const x = baseX + (random() - 0.5) * bush * 1.7;
+      const lean = (random() - 0.5) * size * 0.09;
+      const tip = size * (0.16 + random() * 0.22);
+
+      ctx.strokeStyle = `rgb(${116 + random() * 22 | 0}, ${130 + random() * 20 | 0}, ${92 + random() * 18 | 0})`;
+      ctx.lineWidth = Math.max(1, size * 0.006);
+      ctx.beginPath();
+      ctx.moveTo(x, size * 0.82);
+      ctx.quadraticCurveTo(x + lean * 0.5, size * 0.5, x + lean, tip + size * 0.12);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgb(${112 + random() * 34 | 0}, ${92 + random() * 28 | 0}, ${162 + random() * 40 | 0})`;
+      ctx.lineWidth = Math.max(1, size * 0.017);
+      ctx.beginPath();
+      ctx.moveTo(x + lean, tip + size * 0.13);
+      ctx.lineTo(x + lean, tip);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Colza : des tiges serrées, chacune coiffée d'une grappe jaune. */
+function drawRapeseed(ctx, size, random) {
+  for (let i = 0; i < 16; i++) {
+    const baseX = size * (0.06 + random() * 0.88);
+    const height = size * (0.64 + random() * 0.32);
+    const lean = size * (random() - 0.5) * 0.12;
+    const tipX = baseX + lean;
+    const tipY = size - height;
+
+    ctx.strokeStyle = `rgb(${88 + random() * 28 | 0}, ${118 + random() * 28 | 0}, ${56 + random() * 22 | 0})`;
+    ctx.lineWidth = Math.max(1, size * 0.01);
+    ctx.beginPath();
+    ctx.moveTo(baseX, size);
+    ctx.quadraticCurveTo(baseX + lean * 0.4, size - height * 0.6, tipX, tipY);
+    ctx.stroke();
+
+    // La grappe : quelques fleurs serrées au sommet, et c'est tout ce qu'on voit
+    // d'un champ de colza en avril.
+    for (let f = 0; f < 5; f++) {
+      ctx.fillStyle = `rgb(${228 + random() * 26 | 0}, ${202 + random() * 26 | 0}, ${44 + random() * 38 | 0})`;
+      ctx.beginPath();
+      ctx.arc(
+        tipX + (random() - 0.5) * size * 0.055,
+        tipY + random() * size * 0.09,
+        size * 0.018,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+  }
+}
+
+const CROP_PAINTERS = {
+  wheat: drawWheat,
+  maize: drawMaize,
+  sunflower: drawSunflower,
+  lavender: drawLavender,
+  rapeseed: drawRapeseed,
+};
+
+/** Nombre de sous-touffes d'une masse, par culture (une case ne contient pas le même nombre de plantes selon la culture). */
+const CROP_MASS_PASSES = { wheat: 3, maize: 6, sunflower: 6, lavender: 4, rapeseed: 3 };
+
+/**
+ * Élancement du panneau sur lequel chaque masse sera plaquée : la largeur que
+ * `cropLayer` lui donne divisée par sa hauteur, soit
+ * `CROP_LOOK[culture].spread × 4 × CROP_MASS_SPREAD`. La masse est peinte
+ * resserrée d'autant, pour ressortir droite une fois étirée — sans quoi un
+ * capitule de tournesol est une galette et un épi de blé une barre.
+ *
+ * Ces nombres suivent donc `CROP_LOOK` et `CROP_MASS_SPREAD` : changer l'un
+ * sans l'autre remet l'écrasement.
+ */
+export const CROP_MASS_ASPECT = {
+  wheat: 2.8,
+  maize: 1.9,
+  sunflower: 2.6,
+  lavender: 3.6,
+  rapeseed: 3.1,
+};
+
+/**
+ * Atlas 3 × 3 des cultures et de leurs masses, fond transparent.
+ *
+ * La case est passée de 128 à 256 pixels : une masse resserrée contient deux à
+ * trois fois plus de plantes qu'avant, et à 128 pixels un capitule de tournesol
+ * n'y faisait plus que deux pixels de large.
+ */
+export function createCropAtlasCanvas(cell = 256, seed = 6607) {
+  const canvas = createCanvas(cell * CROP_ATLAS_COLS, cell * CROP_ATLAS_ROWS);
+  const ctx = canvas.getContext('2d');
+  ctx.lineCap = 'round';
+
+  CROP_VARIANTS.forEach((variant, index) => {
+    const col = index % CROP_ATLAS_COLS;
+    const row = Math.floor(index / CROP_ATLAS_COLS);
+    const base = variant.endsWith('Mass') ? variant.slice(0, -4) : variant;
+    ctx.save();
+    ctx.translate(col * cell, row * cell);
+    const random = randomStream(seed + index * 1289);
+    if (variant.endsWith('Mass')) {
+      drawMass(ctx, cell, random, CROP_PAINTERS[base], CROP_MASS_PASSES[base], CROP_MASS_ASPECT[base]);
+    } else {
+      CROP_PAINTERS[base](ctx, cell, random);
+    }
+    ctx.restore();
+  });
+
+  return canvas;
+}
+
+/** Longueur couverte par un cycle vertical de la texture, en mètres. */
+export const ROAD_TEXTURE_LENGTH = 12;
+
+/**
+ * Hauteur des textures de chaussée, en pixels. Partagée par la section et son
+ * masque de bord : les deux se superposent au texel près.
+ */
+export const ROAD_TEXTURE_ROWS = 512;
+
+/**
+ * Bruit d'un masque de bord. Le champ est lu à l'endroit d'un côté, à l'envers
+ * de l'autre : les deux bords d'un même chemin ne doivent pas se répondre.
+ * Seules ces colonnes se calculent.
+ */
+export function roadEdgeNoise(width, seed = 20731) {
+  const columns = Int32Array.from({ length: width }, (_, x) => (x * 2 < width ? x : ROAD_TEXTURE_ROWS - 1 - x));
+  // Deux octaves : le premier fait les plaques, le second leur donne un bord
+  // irrégulier. Un octave seul rendrait des taches toutes de la même taille,
+  // posées sur la grille de sa maille.
+  return fractalNoise(ROAD_TEXTURE_ROWS, [64, 128], seed, columns);
+}
+
+/**
+ * Section de chaussée, dessinée d'après une description en mètres — la
+ * largeur du profil est aussi celle du ruban, donc l'échelle est juste sur
+ * toutes les classes de route. Axe horizontal en travers, vertical le long
+ * (répété tous les `ROAD_TEXTURE_LENGTH` mètres).
+ *
+ * Elle n'a plus de graine : elle ne tire plus rien au hasard. Son grain — un
+ * bruit par pixel, d'amplitude propre à chaque revêtement — a été retiré avec
+ * celui du sol : une surface est une couleur, et une chaussée n'y fait pas
+ * exception.
+ *
+ * **Le marquage n'est plus ici** non plus. Cette texture ne porte que le
+ * revêtement et son accotement : les lignes de rive et l'axe sont
+ * de la géométrie (`roadMarkings`), posée dans les mêmes morceaux que le
+ * ruban. Peintes ici, elles ne pouvaient ni s'arrêter à une bouche de
+ * carrefour, ni exister sur la surface d'un carrefour — qui n'a ni milieu ni
+ * bords —, ni être posées en travers.
+ *
+ * @param {Object} profile
+ * @param {number} profile.width       Largeur totale, accotements compris.
+ * @param {number} [profile.shoulder]  Largeur d'un accotement en terre (0 = aucun).
+ * @param {string} [profile.surface]   Une clé de `roads.surfaces`.
+ * @param {string} [profile.tint]      Remplace la couleur de base du revêtement.
+ * @param {number} [profile.texture]   Côté horizontal de la texture, en pixels.
+ */
+export function createRoadCanvas(profile, roads = defaultTheme.roads) {
+  const {
+    width: meters,
+    shoulder = 0,
+    surface = 'asphalt',
+    tint = null,
+    texture = 128,
+  } = profile;
+
+  const width = texture;
+  const height = ROAD_TEXTURE_ROWS;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+
+  const px = (m) => (m / meters) * width;
+  const spec = roads.surfaces[surface] || roads.surfaces.asphalt;
+  const pavement = tint || spec.base;
+
+  // Accotement d'abord, chaussée par-dessus : la terre claire adoucit la
+  // jonction avec le terrain, qui serait sinon une arête franche entre
+  // asphalte et herbe. Sans accotement, le revêtement occupe toute la largeur.
+  ctx.fillStyle = shoulder > 0 ? roads.shoulderColor : pavement;
+  ctx.fillRect(0, 0, width, height);
+  const inset = px(shoulder);
+  if (inset > 0) {
+    ctx.fillStyle = pavement;
+    ctx.fillRect(inset, 0, width - 2 * inset, height);
+  }
+
+  return canvas;
+}
+
+/**
+ * Masque de bord d'un chemin : ce qu'il reste du ruban une fois que le sol l'a
+ * rongé. Gris clair là où le chemin tient, noir là où il a cédé ; le matériau
+ * le prend en `alphaMap` et tranche au seuil, donc rien n'est fondu — un texel
+ * est du chemin ou du terrain.
+ *
+ * Un chemin de terre n'a pas de rive. Sa largeur est celle que les pas et les
+ * roues ont tassée, et elle varie d'un mètre à l'autre : l'herbe remonte par
+ * plaques, la terre déborde ailleurs. Le ruban, lui, est une bande d'exactement
+ * `width` mètres, à bords droits — c'est cette droite-là que le masque mange.
+ *
+ * Ce qui ronge n'est pas une dent de scie mais un **bruit**, comparé à la
+ * distance au bord : près de la rive presque tout tombe, un peu plus loin
+ * presque rien, et entre les deux il reste des îlots détachés et des morsures.
+ * C'est la forme d'un bord repris par la végétation, pas celle d'un tracé
+ * découpé.
+ *
+ * Le masque est porté par une image à part, et **pas** par l'alpha de la
+ * section : un canevas prémultiplie ses canaux, et un texel transparent y
+ * perdrait sa couleur, que le filtrage étalerait ensuite en liseré noir tout
+ * le long du chemin.
+ *
+ * Cyclique en hauteur comme la section, qu'il double au texel près. Le bout
+ * libre d'un chemin relit le même masque en travers (`roadNetwork.gnawTips`).
+ *
+ * @param {Object} profile
+ * @param {number} profile.width     Largeur du ruban, en mètres.
+ * @param {number} profile.ragged    Profondeur rongée depuis chaque bord, en mètres.
+ * @param {number} [profile.texture] Côté horizontal, en pixels.
+ * @param {Float32Array} [field]     `roadEdgeNoise`, commun aux profils de même texture.
+ */
+export function createRoadEdgeCanvas({ width: meters, ragged, texture = 64 }, field = roadEdgeNoise(texture)) {
+  const width = texture;
+  const height = ROAD_TEXTURE_ROWS;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(width, height);
+
+  // Profondeur rongée, en pixels, et jamais moins d'un : un masque sans un
+  // seul texel de jeu ne rongerait rien.
+  const depth = Math.max(1, (ragged / meters) * width);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const edge = Math.min(x, width - 1 - x) + 0.5;
+      const noise = field[y * width + x];
+      const value = noise < Math.min(1, edge / depth) ? 255 : 0;
+      const i = (y * width + x) * 4;
+      image.data[i] = value;
+      image.data[i + 1] = value;
+      image.data[i + 2] = value;
+      image.data[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}

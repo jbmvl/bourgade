@@ -1,0 +1,2 @@
+{ "name": "Bourgade", "short_name": "Bourgade", "lang": "fr", "start_url": "./", "display": "fullscreen", "background_color": "#e6e3da", "theme_color": "#e6e3da",
+  "icons": [{ "src": "icone.png", "sizes": "512x512", "type": "image/png" }, { "src": "icone.svg", "sizes": "any", "type": "image/svg+xml" }] }
